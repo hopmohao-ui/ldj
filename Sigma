@@ -1,0 +1,355 @@
+-- Live Executor (Delta-like, mobile, Script Hub with Infinite Yield fetch)
+-- Paste into your executor and run.
+
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+-- Parent GUI safely
+local parent = game:GetService("CoreGui")
+if not parent then parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+-- cleanup old
+local UI_NAME = "LiveExecutor_DeltaHub_v2"
+for _, c in ipairs(parent:GetChildren()) do if c.Name == UI_NAME then c:Destroy() end end
+
+-- in-session saved scripts
+_G.LiveSavedScripts = _G.LiveSavedScripts or {} -- name -> code
+
+-- theme
+local THEME_BG = Color3.fromRGB(18,18,20)
+local THEME_PANEL = Color3.fromRGB(26,28,32)
+local THEME_ACCENT = Color3.fromRGB(24,150,255)
+local THEME_TEXT = Color3.fromRGB(230,230,230)
+local THEME_DIM = Color3.fromRGB(160,160,160)
+
+-- helpers
+local function safeGet(url)
+    local ok, res = pcall(function() return HttpService:GetAsync(url, true) end)
+    if ok then return true, res end
+    return false, res
+end
+local function safeExecute(code)
+    if type(code) ~= "string" or code:match("^%s*$") then return false, "Empty code" end
+    local ok, res = pcall(function()
+        local fn, err = loadstring(code)
+        if not fn then error(err or "loadstring error") end
+        return fn()
+    end)
+    return ok, res
+end
+local function tween(obj, props, t) TweenService:Create(obj, TweenInfo.new(t or 0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play() end
+
+-- build UI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = UI_NAME
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = parent
+
+-- floating orb
+local orb = Instance.new("ImageButton", screenGui)
+orb.Name = "LiveOrb"
+orb.Size = UDim2.new(0,50,0,50)
+orb.Position = UDim2.new(1, -70, 0, 16)
+orb.AnchorPoint = Vector2.new(0,0)
+orb.BackgroundColor3 = THEME_ACCENT
+orb.AutoButtonColor = true
+orb.BorderSizePixel = 0
+local oc = Instance.new("UICorner", orb); oc.CornerRadius = UDim.new(1,0)
+local orbLabel = Instance.new("TextLabel", orb)
+orbLabel.Text = "Live"
+orbLabel.Font = Enum.Font.GothamBold
+orbLabel.TextSize = 14
+orbLabel.TextColor3 = Color3.new(1,1,1)
+orbLabel.BackgroundTransparency = 1
+orbLabel.Size = UDim2.new(1,0,1,0)
+
+-- main window (offscreen right)
+local window = Instance.new("Frame", screenGui)
+window.Name = "LiveWindow"
+window.Size = UDim2.new(0, 720, 0, 520)
+window.Position = UDim2.new(1.15, 0, 0.5, -260)
+window.AnchorPoint = Vector2.new(0.5,0.5)
+window.BackgroundColor3 = THEME_PANEL
+window.BorderSizePixel = 0
+local wCorner = Instance.new("UICorner", window); wCorner.CornerRadius = UDim.new(0,12)
+
+-- header
+local header = Instance.new("Frame", window)
+header.Size = UDim2.new(1,0,0,48); header.Position = UDim2.new(0,0,0,0); header.BackgroundTransparency = 1
+local title = Instance.new("TextLabel", header)
+title.Text = "Live Executor"; title.Font = Enum.Font.GothamBold; title.TextSize = 18; title.TextColor3 = THEME_TEXT
+title.BackgroundTransparency = 1; title.Position = UDim2.new(0,16,0,0); title.Size = UDim2.new(0.6,0,1,0)
+local closeBtn = Instance.new("TextButton", header)
+closeBtn.Text = "X"; closeBtn.Font = Enum.Font.GothamBold; closeBtn.TextSize = 14; closeBtn.TextColor3 = Color3.new(1,1,1)
+closeBtn.BackgroundColor3 = Color3.fromRGB(180,30,30); closeBtn.BorderSizePixel = 0
+closeBtn.Size = UDim2.new(0,36,0,28); closeBtn.Position = UDim2.new(1,-52,0.5,-14)
+local closeCorner = Instance.new("UICorner", closeBtn); closeCorner.CornerRadius = UDim.new(0,8)
+
+-- sidebar small (mobile-friendly will scale)
+local sidebar = Instance.new("Frame", window)
+sidebar.Size = UDim2.new(0, 160, 1, -48); sidebar.Position = UDim2.new(0,0,0,48); sidebar.BackgroundColor3 = THEME_BG
+sidebar.BorderSizePixel = 0
+local sCorner = Instance.new("UICorner", sidebar); sCorner.CornerRadius = UDim.new(0,8)
+local selector = Instance.new("Frame", sidebar); selector.Size = UDim2.new(0,4,0,44); selector.Position = UDim2.new(0,0,0,8); selector.BackgroundColor3 = THEME_ACCENT
+
+local function makeSideBtn(text, y)
+    local b = Instance.new("TextButton", sidebar)
+    b.Size = UDim2.new(1, -20, 0, 44); b.Position = UDim2.new(0, 10, 0, y)
+    b.BackgroundTransparency = 1; b.Text = text; b.Font = Enum.Font.Gotham; b.TextSize = 16
+    b.TextColor3 = THEME_DIM; b.BorderSizePixel = 0
+    return b
+end
+local btnExecutor = makeSideBtn("Executor", 10)
+local btnHub = makeSideBtn("Script Hub", 64)
+local btnImport = makeSideBtn("Import", 118)
+local btnSaved = makeSideBtn("Saved", 172)
+
+-- editor panel
+local editorPanel = Instance.new("Frame", window)
+editorPanel.Size = UDim2.new(1, -160, 1, -48); editorPanel.Position = UDim2.new(0,160,0,48)
+editorPanel.BackgroundColor3 = THEME_BG
+editorPanel.BorderSizePixel = 0
+local edCorner = Instance.new("UICorner", editorPanel); edCorner.CornerRadius = UDim.new(0,8)
+
+-- controls
+local controls = Instance.new("Frame", editorPanel); controls.Size = UDim2.new(1,-24,0,48); controls.Position = UDim2.new(0,12,0,8); controls.BackgroundTransparency = 1
+local executeBtn = Instance.new("TextButton", controls); executeBtn.Size = UDim2.new(0,120,1,0); executeBtn.Text = "Execute"; executeBtn.Font = Enum.Font.GothamBold; executeBtn.TextSize = 14; executeBtn.BackgroundColor3 = THEME_ACCENT; executeBtn.BorderSizePixel = 0; executeBtn.TextColor3 = Color3.new(1,1,1)
+local clearBtn = Instance.new("TextButton", controls); clearBtn.Size = UDim2.new(0,98,1,0); clearBtn.Position = UDim2.new(0,130,0,0); clearBtn.Text = "Clear"; clearBtn.Font = Enum.Font.Gotham; clearBtn.TextSize = 14; clearBtn.BackgroundColor3 = Color3.fromRGB(90,90,90); clearBtn.BorderSizePixel = 0; clearBtn.TextColor3 = Color3.new(1,1,1)
+local saveBtn = Instance.new("TextButton", controls); saveBtn.Size = UDim2.new(0,98,1,0); saveBtn.Position = UDim2.new(0,238,0,0); saveBtn.Text = "Save"; saveBtn.Font = Enum.Font.Gotham; saveBtn.TextSize = 14; saveBtn.BackgroundColor3 = Color3.fromRGB(64,64,64); saveBtn.BorderSizePixel = 0; saveBtn.TextColor3 = Color3.new(1,1,1)
+local importBox = Instance.new("TextBox", controls); importBox.Size = UDim2.new(0,340,1,0); importBox.Position = UDim2.new(1, -360, 0, 0); importBox.PlaceholderText = "Paste raw URL to fetch (optional)"; importBox.Text = ""; importBox.Font = Enum.Font.Gotham; importBox.TextSize = 14; importBox.BackgroundColor3 = Color3.fromRGB(12,12,12); importBox.TextColor3 = THEME_TEXT
+local importBtn = Instance.new("TextButton", controls); importBtn.Size = UDim2.new(0,76,1,0); importBtn.Position = UDim2.new(1,-98,0,0); importBtn.Text = "Fetch"; importBtn.Font = Enum.Font.Gotham; importBtn.TextSize = 14; importBtn.BackgroundColor3 = THEME_ACCENT; importBtn.BorderSizePixel = 0; importBtn.TextColor3 = Color3.new(1,1,1)
+
+-- editor textbox
+local editorBox = Instance.new("TextBox", editorPanel)
+editorBox.Size = UDim2.new(1, -24, 1, -84); editorBox.Position = UDim2.new(0,12,0,56)
+editorBox.MultiLine = true; editorBox.ClearTextOnFocus = false; editorBox.TextWrapped = true
+editorBox.Font = Enum.Font.Code; editorBox.TextSize = 14; editorBox.TextColor3 = THEME_TEXT
+editorBox.BackgroundColor3 = Color3.fromRGB(10,10,10); editorBox.PlaceholderText = "-- Paste or select script from Hub --"
+local edPad = Instance.new("UIPadding", editorBox); edPad.PaddingTop = UDim.new(0,6); edPad.PaddingLeft = UDim.new(0,8)
+local edCorner2 = Instance.new("UICorner", editorBox); edCorner2.CornerRadius = UDim.new(0,8)
+
+-- Script Hub panel
+local hubPanel = Instance.new("Frame", window); hubPanel.Size = editorPanel.Size; hubPanel.Position = editorPanel.Position; hubPanel.BackgroundTransparency = 1; hubPanel.Visible = false
+local hubList = Instance.new("ScrollingFrame", hubPanel); hubList.Size = UDim2.new(1, -40, 1, -60); hubList.Position = UDim2.new(0,20,0,40); hubList.ScrollBarThickness = 8; hubList.BackgroundTransparency = 1
+local hubLayout = Instance.new("UIListLayout", hubList); hubLayout.Padding = UDim.new(0,8); hubLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+-- Import panel
+local importPanel = Instance.new("Frame", window); importPanel.Size = editorPanel.Size; importPanel.Position = editorPanel.Position; importPanel.BackgroundTransparency = 1; importPanel.Visible = false
+local importLabel = Instance.new("TextLabel", importPanel); importLabel.Size = UDim2.new(1, -40, 0, 28); importLabel.Position = UDim2.new(0,20,0,16); importLabel.BackgroundTransparency = 1; importLabel.Text = "Paste a raw script URL and press Fetch"; importLabel.Font = Enum.Font.Gotham; importLabel.TextColor3 = THEME_TEXT
+
+-- Saved panel
+local savedPanel = Instance.new("Frame", window); savedPanel.Size = editorPanel.Size; savedPanel.Position = editorPanel.Position; savedPanel.BackgroundTransparency = 1; savedPanel.Visible = false
+local savedList = Instance.new("ScrollingFrame", savedPanel); savedList.Size = UDim2.new(1,-40,1,-60); savedList.Position = UDim2.new(0,20,0,40); savedList.ScrollBarThickness = 8; savedList.BackgroundTransparency = 1
+local savedLayout = Instance.new("UIListLayout", savedList); savedLayout.Padding = UDim.new(0,8); savedLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+-- Status label
+local status = Instance.new("TextLabel", window); status.Size = UDim2.new(0.6,-20,0,20); status.Position = UDim2.new(0,16,1,-32); status.BackgroundTransparency = 1; status.TextColor3 = THEME_DIM; status.Font = Enum.Font.Gotham; status.TextSize = 12; status.Text = "Ready"
+
+-- open/close handling
+local isOpen = false
+local function setOpen(open)
+    isOpen = open
+    if isOpen then
+        window.Visible = true
+        tween(window, {Position = UDim2.new(0.5, -360, 0.5, -0)}, 0.28)
+        tween(orb, {BackgroundTransparency = 0.25}, 0.18)
+    else
+        tween(window, {Position = UDim2.new(1.15, 0, 0.5, -0)}, 0.28)
+        tween(orb, {BackgroundTransparency = 0}, 0.18)
+        delay(0.28, function() if not isOpen then window.Visible = false end end)
+    end
+end
+window.Visible = false
+orb.MouseButton1Click:Connect(function() setOpen(not isOpen) end)
+closeBtn.MouseButton1Click:Connect(function() setOpen(false) end)
+
+-- orb dragging (mobile)
+local draggingOrb, dragStart, orbStart
+orb.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        draggingOrb = true; dragStart = input.Position; orbStart = orb.Position
+        input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then draggingOrb = false end end)
+    end
+end)
+orb.InputChanged:Connect(function(input)
+    if draggingOrb and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStart
+        orb.Position = UDim2.new(math.clamp(orbStart.X.Scale,0,1), orbStart.X.Offset + delta.X, math.clamp(orbStart.Y.Scale,0,1), orbStart.Y.Offset + delta.Y)
+    end
+end)
+
+-- tab switching
+local function setTab(tab)
+    if tab == "Executor" then
+        selector:TweenPosition(UDim2.new(0,0,0,8), "Out", "Quad", 0.12, true)
+        editorPanel.Visible = true; hubPanel.Visible = false; importPanel.Visible = false; savedPanel.Visible = false
+    elseif tab == "Hub" then
+        selector:TweenPosition(UDim2.new(0,0,0,64), "Out", "Quad", 0.12, true)
+        editorPanel.Visible = false; hubPanel.Visible = true; importPanel.Visible = false; savedPanel.Visible = false
+    elseif tab == "Import" then
+        selector:TweenPosition(UDim2.new(0,0,0,118), "Out", "Quad", 0.12, true)
+        editorPanel.Visible = false; hubPanel.Visible = false; importPanel.Visible = true; savedPanel.Visible = false
+    elseif tab == "Saved" then
+        selector:TweenPosition(UDim2.new(0,0,0,172), "Out", "Quad", 0.12, true)
+        editorPanel.Visible = false; hubPanel.Visible = false; importPanel.Visible = false; savedPanel.Visible = true
+        refreshSavedList()
+    end
+end
+btnExecutor.MouseButton1Click:Connect(function() setTab("Executor") end)
+btnHub.MouseButton1Click:Connect(function() setTab("Hub") end)
+btnImport.MouseButton1Click:Connect(function() setTab("Import") end)
+btnSaved.MouseButton1Click:Connect(function() setTab("Saved") end)
+setTab("Executor")
+
+-- functions for saved list
+local function refreshSavedList()
+    for _,c in ipairs(savedList:GetChildren()) do if c.Name == "Entry" then c:Destroy() end end
+    local names = {}
+    for n,_ in pairs(_G.LiveSavedScripts) do table.insert(names, n) end
+    table.sort(names)
+    local idx = 0
+    for _, name in ipairs(names) do
+        idx = idx + 1
+        local frame = Instance.new("Frame", savedList); frame.Name = "Entry"; frame.Size = UDim2.new(1,-12,0,44); frame.Position = UDim2.new(0,6,0,(idx-1)*52+6); frame.BackgroundColor3 = Color3.fromRGB(36,36,36); local fc = Instance.new("UICorner", frame); fc.CornerRadius = UDim.new(0,6)
+        local lbl = Instance.new("TextLabel", frame); lbl.Size = UDim2.new(0.6,-8,1,-8); lbl.Position = UDim2.new(0,8,0,4); lbl.BackgroundTransparency = 1; lbl.Text = name; lbl.Font = Enum.Font.Gotham; lbl.TextColor3 = THEME_TEXT; lbl.TextSize = 14; lbl.TextXAlignment = Enum.TextXAlignment.Left
+        local runBtn = Instance.new("TextButton", frame); runBtn.Size = UDim2.new(0,72,0,30); runBtn.Position = UDim2.new(1,-160,0,7); runBtn.Text = "Run"; runBtn.Font = Enum.Font.Gotham; runBtn.TextSize = 14; runBtn.BackgroundColor3 = THEME_ACCENT; runBtn.TextColor3 = Color3.new(1,1,1); local ruc = Instance.new("UICorner", runBtn); ruc.CornerRadius = UDim.new(0,6)
+        local loadBtn = Instance.new("TextButton", frame); loadBtn.Size = UDim2.new(0,72,0,30); loadBtn.Position = UDim2.new(1,-80,0,7); loadBtn.Text = "Load"; loadBtn.Font = Enum.Font.Gotham; loadBtn.TextSize = 14; loadBtn.BackgroundColor3 = Color3.fromRGB(90,90,90); loadBtn.TextColor3 = Color3.new(1,1,1); local ldc = Instance.new("UICorner", loadBtn); ldc.CornerRadius = UDim.new(0,6)
+        local delBtn = Instance.new("TextButton", frame); delBtn.Size = UDim2.new(0,28,0,28); delBtn.Position = UDim2.new(1,-38,0,8); delBtn.Text = "X"; delBtn.Font = Enum.Font.Gotham; delBtn.TextSize = 14; delBtn.BackgroundColor3 = Color3.fromRGB(160,50,50); delBtn.TextColor3 = Color3.new(1,1,1); local dcc = Instance.new("UICorner", delBtn); dcc.CornerRadius = UDim.new(0,6)
+        runBtn.MouseButton1Click:Connect(function()
+            local code = _G.LiveSavedScripts[name]
+            if not code then status.Text = "Script not found" return end
+            status.Text = "Running "..name
+            local ok, err = safeExecute(code)
+            if ok then status.Text = "Ran: "..name else status.Text = "Error: "..tostring(err) end
+            delay(2, function() status.Text = "Ready" end)
+        end)
+        loadBtn.MouseButton1Click:Connect(function() editorBox.Text = _G.LiveSavedScripts[name] end)
+        delBtn.MouseButton1Click:Connect(function() _G.LiveSavedScripts[name] = nil; refreshSavedList() end)
+    end
+    savedList.CanvasSize = UDim2.new(0,0,0, math.max(0, (#names * 52) + 12))
+end
+
+-- hub entries (examples). For big admin GUIs -> we provide a 'fetch' flow
+local HUB_ENTRIES = {
+    {title = "Hello Example", type = "code", code = "print('Hello from Live Executor!')"},
+    {title = "Infinite Yield (fetch)", type = "fetch", hint = "Paste raw Infinite Yield URL after clicking"},
+    {title = "Small Speed Test", type = "code", code = [[
+local plr = game.Players.LocalPlayer
+local char = plr.Character
+if char and char:FindFirstChild('Humanoid') then
+    print('Humanoid walkspeed:', char.Humanoid.WalkSpeed)
+end
+]]},
+}
+
+local function buildHub()
+    for _,item in ipairs(HUB_ENTRIES) do
+        local idx = #hubList:GetChildren() + 1
+        local frame = Instance.new("Frame", hubList); frame.Size = UDim2.new(1,-12,0,56); frame.Position = UDim2.new(0,6,0,(idx-1)*64+6); frame.BackgroundColor3 = Color3.fromRGB(36,36,36); local fc = Instance.new("UICorner", frame); fc.CornerRadius = UDim.new(0,8)
+        local lbl = Instance.new("TextLabel", frame); lbl.Size = UDim2.new(0.6,-8,1,0); lbl.Position = UDim2.new(0,8,0,0); lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.Gotham; lbl.TextSize = 14; lbl.TextColor3 = THEME_TEXT; lbl.Text = item.title; lbl.TextXAlignment = Enum.TextXAlignment.Left
+        local actionBtn = Instance.new("TextButton", frame); actionBtn.Size = UDim2.new(0,96,0,34); actionBtn.Position = UDim2.new(1,-110,0,10); actionBtn.Font = Enum.Font.Gotham; actionBtn.TextSize = 14; actionBtn.BorderSizePixel = 0; local corner = Instance.new("UICorner", actionBtn); corner.CornerRadius = UDim.new(0,8)
+        if item.type == "code" then
+            actionBtn.Text = "Load"
+            actionBtn.BackgroundColor3 = Color3.fromRGB(90,90,90)
+            actionBtn.MouseButton1Click:Connect(function() editorBox.Text = item.code; setTab("Executor") end)
+            local runBtn = Instance.new("TextButton", frame); runBtn.Size = UDim2.new(0,72,0,34); runBtn.Position = UDim2.new(1,-196,0,10); runBtn.Text = "Run"; runBtn.Font = Enum.Font.Gotham; runBtn.TextSize = 14; runBtn.BackgroundColor3 = THEME_ACCENT; runBtn.TextColor3 = Color3.new(1,1,1); local ruc = Instance.new("UICorner", runBtn); ruc.CornerRadius = UDim.new(0,8)
+            runBtn.MouseButton1Click:Connect(function()
+                status.Text = "Running "..item.title
+                local ok, err = safeExecute(item.code)
+                if ok then status.Text = "Ran: "..item.title else status.Text = "Error: "..tostring(err) end
+                delay(2, function() status.Text = "Ready" end)
+            end)
+        elseif item.type == "fetch" then
+            actionBtn.Text = "Fetch"
+            actionBtn.BackgroundColor3 = THEME_ACCENT
+            actionBtn.MouseButton1Click:Connect(function()
+                -- prompt user to paste URL into importBox, then press Fetch there
+                setTab("Import"); importBox.Text = "" ; importBox.PlaceholderText = "Paste raw URL for "..item.title
+                status.Text = "Paste raw URL then press Fetch"
+                delay(4, function() status.Text = "Ready" end)
+            end)
+        end
+    end
+    hubList.CanvasSize = UDim2.new(0,0,0,(#HUB_ENTRIES * 74) + 12)
+end
+buildHub()
+
+-- import fetch behavior
+importBtn.MouseButton1Click:Connect(function()
+    local url = tostring(importBox.Text or ""):gsub("^%s*(.-)%s*$","%1")
+    if url == "" then status.Text = "Paste raw URL in box" return end
+    status.Text = "Fetching..."
+    spawn(function()
+        local ok, res = safeGet(url)
+        if ok and res then
+            editorBox.Text = res
+            status.Text = "Fetched into editor"
+        else
+            status.Text = "Fetch failed"
+        end
+        delay(2, function() status.Text = "Ready" end)
+    end)
+end)
+
+-- execute / clear / save buttons
+executeBtn.MouseButton1Click:Connect(function()
+    local code = tostring(editorBox.Text or "")
+    status.Text = "Executing..."
+    local ok, res = safeExecute(code)
+    if ok then status.Text = "Executed" else status.Text = "Error: "..tostring(res) end
+    delay(2, function() status.Text = "Ready" end)
+end)
+clearBtn.MouseButton1Click:Connect(function() editorBox.Text = "" status.Text = "Cleared" end)
+
+saveBtn.MouseButton1Click:Connect(function()
+    -- prompt for name
+    local modal = Instance.new("Frame", screenGui)
+    modal.Size = UDim2.new(0, 360, 0, 120)
+    modal.Position = UDim2.new(0.5, -180, 0.5, -60)
+    modal.BackgroundColor3 = THEME_PANEL
+    local mc = Instance.new("UICorner", modal); mc.CornerRadius = UDim.new(0,8)
+    local label = Instance.new("TextLabel", modal); label.Size = UDim2.new(1,-20,0,28); label.Position = UDim2.new(0,10,0,8); label.BackgroundTransparency = 1; label.Text = "Save script as:"; label.Font = Enum.Font.Gotham; label.TextColor3 = THEME_TEXT
+    local input = Instance.new("TextBox", modal); input.Size = UDim2.new(1,-20,0,36); input.Position = UDim2.new(0,10,0,44); input.Text = "my_script"; input.Font = Enum.Font.Gotham; input.BackgroundColor3 = Color3.fromRGB(12,12,12); input.TextColor3 = THEME_TEXT
+    local okBtn = Instance.new("TextButton", modal); okBtn.Size = UDim2.new(0,92,0,30); okBtn.Position = UDim2.new(1,-102,1,-38); okBtn.Text = "Save"; okBtn.BackgroundColor3 = THEME_ACCENT; okBtn.Font = Enum.Font.Gotham; okBtn.TextColor3 = Color3.new(1,1,1)
+    local cancelBtn = Instance.new("TextButton", modal); cancelBtn.Size = UDim2.new(0,92,0,30); cancelBtn.Position = UDim2.new(1,-204,1,-38); cancelBtn.Text = "Cancel"; cancelBtn.BackgroundColor3 = Color3.fromRGB(90,90,90); cancelBtn.Font = Enum.Font.Gotham; cancelBtn.TextColor3 = Color3.new(1,1,1)
+    local function cleanup() pcall(function() modal:Destroy() end) end
+    cancelBtn.MouseButton1Click:Connect(function() cleanup() end)
+    okBtn.MouseButton1Click:Connect(function()
+        local name = tostring(input.Text or ""):gsub("^%s*(.-)%s*$","%1")
+        if name == "" then return end
+        _G.LiveSavedScripts[name] = tostring(editorBox.Text or "")
+        refreshSavedList()
+        cleanup()
+        status.Text = "Saved: "..name
+        delay(2, function() status.Text = "Ready" end)
+    end)
+end)
+
+-- refresh saved list initial
+local function refreshSavedList()
+    -- implemented earlier as function; reuse this name
+end
+-- (we defined refreshSavedList above in scope; nothing more needed)
+
+-- keyboard shortcuts (F1 toggles, F2 execute)
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.F1 then setOpen(not isOpen) end
+    if input.KeyCode == Enum.KeyCode.F2 then executeBtn:Activate() end
+end)
+
+-- expose API
+_G.LiveExecutor = {
+    Toggle = function() setOpen(not isOpen) end,
+    ExecuteString = function(s) return safeExecute(s) end,
+}
+
+-- Ready: hide window offscreen initially
+window.Visible = false
+setOpen(true) -- open by default for mobile testing; change to false if you prefer closed
+
+print("Live Executor (Delta-like) loaded with Script Hub. Use 'Infinite Yield (fetch)' entry to fetch a raw URL for that admin GUI.")
